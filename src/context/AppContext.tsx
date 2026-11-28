@@ -102,6 +102,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Evict deleted / deactivated user immediately
   const evictAccount = useCallback(async (customMessage?: string) => {
+    // ── SAFETY GUARD ──────────────────────────────────────────────────────────
+    // Never evict while the user is on /auth — they are likely in the middle of
+    // signup or OTP verification and the profile row just hasn't been created yet.
+    if (typeof window !== "undefined" && window.location.pathname === "/auth") {
+      console.warn("evictAccount suppressed: user is on /auth (signup in progress).");
+      return;
+    }
     try {
       await supabase.auth.signOut();
     } catch (_) {}
@@ -135,7 +142,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Fetch profile row from Supabase when user changes.
   // Uses an internal `attempt` counter so new signups don't get false-evicted:
   // the DB trigger that creates the profiles row runs asynchronously after
-  // signUp(), so the first few fetches may return null — we retry up to 6
+  // signUp(), so the first few fetches may return null — we retry up to 8
   // times (with exponential back-off) before treating it as a real deletion.
   const fetchProfile = useCallback(async (userId: string, attempt = 0) => {
     const { data, error } = await (supabase
@@ -148,14 +155,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.error('Error fetching profile:', error);
       setProfile(null);
     } else if (!data) {
-      if (attempt < 6) {
-        // Profile row not ready yet — retry with back-off (1 s, 2 s, 3 s …)
-        const delay = Math.min(1000 * (attempt + 1), 3000);
+      const onAuthPage = typeof window !== "undefined" && window.location.pathname === "/auth";
+      if (attempt < 8 || onAuthPage) {
+        // Retry: profile may not be ready yet (new signup, slow trigger)
+        // On /auth page we keep retrying indefinitely (every 2s) so signup flow never evicts
+        const delay = onAuthPage ? 2000 : Math.min(1500 * (attempt + 1), 4000);
         console.warn(`Profile not found (attempt ${attempt + 1}), retrying in ${delay}ms…`);
         setTimeout(() => fetchProfile(userId, attempt + 1), delay);
         return;
       }
-      // Still missing after 6 retries (~12 s total) → genuinely deleted/deactivated
+      // Still missing after retries on a non-auth page → genuinely deleted/deactivated
       console.warn('Profile not found after retries. Account deleted or deactivated.');
       await evictAccount("Your account has been deleted by an administrator.");
       return;
