@@ -36,8 +36,8 @@ const AdminOverview = () => {
     // Sync real launch state from Supabase on mount
     syncLaunchStateFromServer().then(launched => setIsLaunched(launched));
 
-    // Poll every 30 seconds so total user count stays fresh
-    const pollId = setInterval(() => { loadStats(); }, 30000);
+    // Poll every 10 seconds so total user count stays fresh
+    const pollId = setInterval(() => { loadStats(); }, 10000);
 
     // Load consultancy booking counts
     try {

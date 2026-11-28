@@ -229,20 +229,31 @@ const Auth = () => {
 
         // ── Fallback profile creation ──────────────────────────────────────────
         // The DB trigger (handle_new_user) creates the profiles row automatically,
-        // but it can be slow or miss on some Supabase plans. Upsert here to ensure
-        // the row always exists so fetchProfile never falsely evicts the new user.
+        // but it can be slow or fail on some setups. Upsert here (with only valid
+        // columns from profiles schema) so the row always exists for both the
+        // new user and the Admin Panel.
         if (data?.user?.id) {
           try {
-            await (supabase as any)
+            const { error: upsertErr } = await (supabase as any)
               .from("profiles")
               .upsert({
                 id: data.user.id,
                 email: email.trim(),
                 full_name: displayName.trim(),
                 phone: cleanPhone,
-                phone_number: cleanPhone,
                 role: "worker",
-              }, { onConflict: "id", ignoreDuplicates: false });
+              }, { onConflict: "id" });
+            if (upsertErr) {
+              console.warn("Fallback profile upsert error, retrying minimal:", upsertErr.message);
+              await (supabase as any)
+                .from("profiles")
+                .upsert({
+                  id: data.user.id,
+                  email: email.trim(),
+                  full_name: displayName.trim(),
+                  role: "worker",
+                }, { onConflict: "id" });
+            }
           } catch (profileErr) {
             console.warn("Fallback profile upsert failed (trigger may have handled it):", profileErr);
           }
@@ -300,23 +311,31 @@ const Auth = () => {
         });
         if (updateMetaErr) throw updateMetaErr;
 
-        // Ensure profile row has phone number and name saved
+        // Ensure profile row exists and has phone number and name saved
         if (activeUserId) {
           const pendingPhone = safeLocalStorage.getItem("pending_phone");
           const pendingName = safeLocalStorage.getItem("pending_name");
-          if (pendingPhone || pendingName) {
-            try {
+          try {
+            const { error: otpUpsertErr } = await (supabase as any)
+              .from("profiles")
+              .upsert({
+                id: activeUserId,
+                email: storedEmail,
+                ...(pendingPhone ? { phone: pendingPhone } : {}),
+                ...(pendingName ? { full_name: pendingName } : {})
+              }, { onConflict: "id" });
+            if (otpUpsertErr) {
+              console.warn("OTP profile upsert error, retrying minimal:", otpUpsertErr.message);
               await (supabase as any)
                 .from("profiles")
                 .upsert({
                   id: activeUserId,
                   email: storedEmail,
-                  ...(pendingPhone ? { phone: pendingPhone, phone_number: pendingPhone } : {}),
                   ...(pendingName ? { full_name: pendingName } : {})
                 }, { onConflict: "id" });
-            } catch {
-              /* ignore */
             }
+          } catch {
+            /* ignore */
           }
         }
 

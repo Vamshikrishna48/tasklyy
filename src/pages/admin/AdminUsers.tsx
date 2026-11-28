@@ -230,28 +230,28 @@ const AdminUsers = () => {
     }
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     const [allUsers, pendingRequests] = await Promise.all([
       fetchAllUsers(),
       fetchPendingVerifications()
     ]);
     setUsers(allUsers);
     setPending(pendingRequests);
-    setLoading(false);
+    if (!silent) setLoading(false);
   };
 
   useEffect(() => {
     loadData();
 
-    // Poll every 30 seconds so new registrations appear automatically
-    const pollId = setInterval(() => { loadData(); }, 30000);
+    // Poll every 10 seconds silently so new registrations appear automatically
+    const pollId = setInterval(() => { loadData(true); }, 10000);
 
     // Realtime subscription for profile inserts/updates
     const channel = supabase
       .channel("admin-profiles-changes")
       .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
-        loadData();
+        loadData(true);
       })
       .subscribe();
 

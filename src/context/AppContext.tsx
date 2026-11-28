@@ -156,10 +156,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setProfile(null);
     } else if (!data) {
       const onAuthPage = typeof window !== "undefined" && window.location.pathname === "/auth";
-      if (attempt < 8 || onAuthPage) {
-        // Retry: profile may not be ready yet (new signup, slow trigger)
-        // On /auth page we keep retrying indefinitely (every 2s) so signup flow never evicts
-        const delay = onAuthPage ? 2000 : Math.min(1500 * (attempt + 1), 4000);
+
+      // Check if auth user still exists and whether this is a brand-new signup
+      try {
+        const { data: userData, error: userErr } = await supabase.auth.getUser();
+        const authUser = userData?.user;
+        if (authUser && !userErr) {
+          const createdMs = authUser.created_at ? new Date(authUser.created_at).getTime() : 0;
+          const isNewSignup = createdMs > 0 && Date.now() - createdMs < 5 * 60 * 1000;
+
+          if (isNewSignup || onAuthPage) {
+            // Ensure profile row exists for new signups even if DB trigger lagged/failed
+            const meta = authUser.user_metadata || {};
+            const fallbackName =
+              meta.full_name ||
+              (authUser.email ? authUser.email.split("@")[0] : "Member");
+            const { data: createdProfile, error: createErr } = await (supabase
+              .from('profiles') as any)
+              .upsert({
+                id: authUser.id,
+                email: authUser.email || "",
+                full_name: fallbackName,
+                ...(meta.phone ? { phone: meta.phone } : {}),
+                role: isAdminEmail(authUser.email) ? "admin" : "worker",
+              }, { onConflict: "id" })
+              .select()
+              .limit(1)
+              .maybeSingle();
+
+            if (!createErr && createdProfile) {
+              setProfile(createdProfile as Profile);
+              return;
+            }
+            if (attempt < 8 || onAuthPage) {
+              const delay = onAuthPage ? 2000 : Math.min(1500 * (attempt + 1), 4000);
+              setTimeout(() => fetchProfile(userId, attempt + 1), delay);
+              return;
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to retry/evict logic
+      }
+
+      if (onAuthPage) {
+        return;
+      }
+
+      if (attempt < 3) {
+        const delay = 1500 * (attempt + 1);
         console.warn(`Profile not found (attempt ${attempt + 1}), retrying in ${delay}ms…`);
         setTimeout(() => fetchProfile(userId, attempt + 1), delay);
         return;
