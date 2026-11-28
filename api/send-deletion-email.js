@@ -161,6 +161,11 @@ export default async function handler(req, res) {
     `;
   }
 
+  const isAccountDeletion = !isUpiApproval && !isUpiRejection;
+  const fromAddress = isAccountDeletion
+    ? 'Tasskly Support <support@tasskly.com>'
+    : 'Tasskly Admin <info@tasskly.com>';
+
   // 1. Try Resend if configured
   const resendApiKey = process.env.RESEND_API_KEY;
   if (resendApiKey) {
@@ -172,7 +177,8 @@ export default async function handler(req, res) {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          from: 'Tasskly Admin <info@tasskly.com>',
+          from: fromAddress,
+          ...(isAccountDeletion ? { reply_to: 'support@tasskly.com' } : {}),
           to: [email],
           subject: subject,
           html: htmlContent
@@ -191,8 +197,12 @@ export default async function handler(req, res) {
   // 2. Try SMTP fallback
   const smtpHost = process.env.SMTP_HOST || 'smtp.gmail.com';
   const smtpPort = process.env.SMTP_PORT || '465';
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPassword = process.env.SMTP_PASSWORD;
+  const smtpUser = isAccountDeletion
+    ? (process.env.SUPPORT_SMTP_USER || process.env.SMTP_USER)
+    : process.env.SMTP_USER;
+  const smtpPassword = isAccountDeletion
+    ? (process.env.SUPPORT_SMTP_PASSWORD || process.env.SMTP_PASSWORD)
+    : process.env.SMTP_PASSWORD;
 
   if (smtpUser && smtpPassword) {
     try {
@@ -207,7 +217,8 @@ export default async function handler(req, res) {
       });
 
       await transporter.sendMail({
-        from: `"Tasskly Admin" <${smtpUser}>`,
+        from: isAccountDeletion ? `"Tasskly Support" <support@tasskly.com>` : `"Tasskly Admin" <${smtpUser}>`,
+        ...(isAccountDeletion ? { replyTo: 'support@tasskly.com' } : {}),
         to: email,
         subject: subject,
         html: htmlContent,
