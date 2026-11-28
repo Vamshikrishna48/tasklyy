@@ -123,9 +123,11 @@ const Auth = () => {
     setInfoMessage("");
 
     try {
-      // Under Development restriction check: Only Administrators can log in or register before official launch
+      // Under Development restriction: only block sign-IN for non-admins (not signup)
+      // The site-wide modal already prevents regular users from reaching auth at all.
+      // We keep the check only for signin so admins can still log in during dev mode.
       const isPreview = typeof sessionStorage !== "undefined" && sessionStorage.getItem("tasskly_preview_dismissed") === "true";
-      if (!getIsPlatformLaunched() && !isPreview && (view === "signin" || view === "signup")) {
+      if (!getIsPlatformLaunched() && !isPreview && view === "signin") {
         if (!isAdminEmail(email)) {
           const { data: profileCheck } = await (supabase as any)
             .from("profiles")
@@ -135,7 +137,7 @@ const Auth = () => {
             .maybeSingle();
 
           if (profileCheck?.role !== "admin") {
-            throw new Error("🔒 Platform Under Development: Tasskly is currently in preview mode. Click 'Explore Platform' on the notice or log in with administrator credentials.");
+            throw new Error("🔒 Platform Under Development: Tasskly is currently in preview mode. Log in with administrator credentials.");
           }
         }
       }
@@ -223,6 +225,27 @@ const Auth = () => {
             return;
           }
           throw signUpErr;
+        }
+
+        // ── Fallback profile creation ──────────────────────────────────────────
+        // The DB trigger (handle_new_user) creates the profiles row automatically,
+        // but it can be slow or miss on some Supabase plans. Upsert here to ensure
+        // the row always exists so fetchProfile never falsely evicts the new user.
+        if (data?.user?.id) {
+          try {
+            await (supabase as any)
+              .from("profiles")
+              .upsert({
+                id: data.user.id,
+                email: email.trim(),
+                full_name: displayName.trim(),
+                phone: cleanPhone,
+                phone_number: cleanPhone,
+                role: "worker",
+              }, { onConflict: "id", ignoreDuplicates: false });
+          } catch (profileErr) {
+            console.warn("Fallback profile upsert failed (trigger may have handled it):", profileErr);
+          }
         }
 
         // Generate custom OTP code for signup
