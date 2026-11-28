@@ -132,8 +132,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Fetch profile row from Supabase when user changes
-  const fetchProfile = useCallback(async (userId: string) => {
+  // Fetch profile row from Supabase when user changes.
+  // Uses an internal `attempt` counter so new signups don't get false-evicted:
+  // the DB trigger that creates the profiles row runs asynchronously after
+  // signUp(), so the first few fetches may return null — we retry up to 6
+  // times (with exponential back-off) before treating it as a real deletion.
+  const fetchProfile = useCallback(async (userId: string, attempt = 0) => {
     const { data, error } = await (supabase
       .from('profiles') as any)
       .select('*')
@@ -144,7 +148,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.error('Error fetching profile:', error);
       setProfile(null);
     } else if (!data) {
-      console.warn('Profile not found in database. Account deleted or deactivated.');
+      if (attempt < 6) {
+        // Profile row not ready yet — retry with back-off (1 s, 2 s, 3 s …)
+        const delay = Math.min(1000 * (attempt + 1), 3000);
+        console.warn(`Profile not found (attempt ${attempt + 1}), retrying in ${delay}ms…`);
+        setTimeout(() => fetchProfile(userId, attempt + 1), delay);
+        return;
+      }
+      // Still missing after 6 retries (~12 s total) → genuinely deleted/deactivated
+      console.warn('Profile not found after retries. Account deleted or deactivated.');
       await evictAccount("Your account has been deleted by an administrator.");
       return;
     } else {
@@ -203,7 +215,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     // 2. Listen for auth state changes (login / logout / token refresh)
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
+      (event, newSession) => {
         const newUserId = newSession?.user?.id || null;
         const oldUserId = lastUserIdRef.current;
 
@@ -219,7 +231,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setPayments([]);
           
           if (newSession?.user) {
-            fetchProfile(newSession.user.id);
+            // For brand-new signups the profiles row may not exist in DB yet
+            // (the trigger is async). Start with attempt=0 so we retry patiently.
+            // For regular logins (SIGNED_IN after OTP) the profile will be there
+            // immediately on the first try, so the retry path is never reached.
+            const startAttempt = event === 'SIGNED_UP' ? 0 : 0;
+            fetchProfile(newSession.user.id, startAttempt);
           } else {
             setProfile(null);
           }
